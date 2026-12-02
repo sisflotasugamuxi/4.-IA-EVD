@@ -12,7 +12,7 @@
  */
 
 export const MIN_TENURE_MONTHS = 6;
-export const TENURE_CONFIRMATION_BASELINE_DATE = "2026-06-02";
+export const TENURE_CONFIRMATION_BASELINE_DATE = "2026-06-01";
 
 export type TenureEligibilityState =
   | "elegible"
@@ -115,7 +115,8 @@ export function calculateTenureInfo(
   const diffMs = eligibleDate.getTime() - refUTC;
   const daysUntilSixMonths = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
 
-  const meetsSixMonths = refUTC >= eligibleDate.getTime();
+  // Debe superar estrictamente los 6 meses (quienes tengan menos o exactamente 6 meses quedan bloqueados hasta superarlos)
+  const meetsSixMonths = refUTC > eligibleDate.getTime();
   const requiresConfirmation = normalizedHireStr > TENURE_CONFIRMATION_BASELINE_DATE;
 
   return {

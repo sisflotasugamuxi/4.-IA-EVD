@@ -459,13 +459,9 @@ export async function importCollaborators(rows: any[]) {
     const safeRecords = dedupedRecords.map((rec) => {
       const prev = existingByDoc.get(String(rec.document_number || "").trim());
       if (!prev) return rec;
-      const preservedHireDate =
-        prev.hire_date && rec.hire_date
-          ? (prev.hire_date < rec.hire_date ? prev.hire_date : rec.hire_date)
-          : (prev.hire_date || rec.hire_date);
       return {
         ...rec,
-        hire_date: preservedHireDate,
+        hire_date: rec.hire_date || prev.hire_date || null,
         email: rec.email || prev.email || null,
         phone: rec.phone || prev.phone || null,
       };
