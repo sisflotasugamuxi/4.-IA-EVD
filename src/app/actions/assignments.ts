@@ -1,7 +1,8 @@
 "use server";
 
 import { createServerClient } from "@supabase/ssr";
-import { createAdminClient, syncProfilesToCollaborators } from "@/lib/supabase/server";
+import { createAdminClient, syncProfilesToCollaborators, getConfirmed6mCollaboratorIds } from "@/lib/supabase/server";
+import { evaluateCollaboratorEligibility } from "@/lib/tenure";
 import { cookies } from "next/headers";
 import { revalidatePath, unstable_noStore as noStore } from "next/cache";
 import { logAudit } from "./audit";
@@ -374,12 +375,34 @@ export async function createOrUpdateAssignment(payload: {
     if (!profile?.company_id) return { error: "Compañía no encontrada" };
 
     // Buscar si ya existe una evaluación registrada para este colaborador y año
-    const { data: existingEval } = await adminClient
-      .from("evaluations")
-      .select("id, status")
-      .eq("evaluatee_id", payload.collaborator_id)
-      .eq("evaluation_year", year)
-      .maybeSingle();
+    const [{ data: existingEval }, { data: collabRow }, confirmed6mIds] = await Promise.all([
+      adminClient
+        .from("evaluations")
+        .select("id, status")
+        .eq("evaluatee_id", payload.collaborator_id)
+        .eq("evaluation_year", year)
+        .maybeSingle(),
+      adminClient
+        .from("collaborators")
+        .select("id, full_name, status, hire_date")
+        .eq("id", payload.collaborator_id)
+        .maybeSingle(),
+      getConfirmed6mCollaboratorIds(adminClient),
+    ]);
+
+    // Validar regla de 6 meses activos (salvo si ya tiene una evaluación creada en el ciclo)
+    if (!existingEval && collabRow) {
+      const eligibility = evaluateCollaboratorEligibility({
+        status: collabRow.status,
+        hire_date: collabRow.hire_date,
+        isConfirmed6m: confirmed6mIds.has(collabRow.id),
+      });
+      if (!eligibility.eligible) {
+        return {
+          error: `No se puede asignar a ${collabRow.full_name || "este colaborador"}: ${eligibility.reason}`,
+        };
+      }
+    }
 
     const insertData: any = {
       company_id: profile.company_id,
@@ -462,19 +485,54 @@ export async function bulkAssignCollaborators(payload: {
       return { error: "No se seleccionaron colaboradores para asignar" };
     }
 
-    // Buscar evaluaciones existentes para estos colaboradores
-    const { data: existingEvals } = await adminClient
-      .from("evaluations")
-      .select("id, evaluatee_id, status")
-      .in("evaluatee_id", uniqueCollabIds)
-      .eq("evaluation_year", year);
+    // Buscar evaluaciones existentes y validar antigüedad >= 6 meses para estos colaboradores
+    const [{ data: existingEvals }, { data: collabRows }, confirmed6mIds] = await Promise.all([
+      adminClient
+        .from("evaluations")
+        .select("id, evaluatee_id, status")
+        .in("evaluatee_id", uniqueCollabIds)
+        .eq("evaluation_year", year),
+      adminClient
+        .from("collaborators")
+        .select("id, full_name, status, hire_date")
+        .in("id", uniqueCollabIds),
+      getConfirmed6mCollaboratorIds(adminClient),
+    ]);
 
     const evalsMap: Record<string, { id: string; status: string }> = {};
     (existingEvals || []).forEach((ev) => {
       evalsMap[ev.evaluatee_id] = { id: ev.id, status: ev.status };
     });
 
-    const rowsToUpsert = uniqueCollabIds.map((collabId) => {
+    const collabMap = new Map((collabRows || []).map((c: any) => [c.id, c]));
+    const eligibleCollabIds: string[] = [];
+    const blockedReasons: string[] = [];
+
+    for (const collabId of uniqueCollabIds) {
+      if (evalsMap[collabId]) {
+        eligibleCollabIds.push(collabId);
+        continue;
+      }
+      const c = collabMap.get(collabId);
+      const elig = evaluateCollaboratorEligibility({
+        status: c?.status,
+        hire_date: c?.hire_date,
+        isConfirmed6m: confirmed6mIds.has(collabId),
+      });
+      if (elig.eligible) {
+        eligibleCollabIds.push(collabId);
+      } else {
+        blockedReasons.push(`${c?.full_name || collabId}: ${elig.reason}`);
+      }
+    }
+
+    if (eligibleCollabIds.length === 0) {
+      return {
+        error: blockedReasons[0] || "Ninguno de los colaboradores seleccionados cumple la regla de 6 meses activos.",
+      };
+    }
+
+    const rowsToUpsert = eligibleCollabIds.map((collabId) => {
       const existing = evalsMap[collabId];
       return {
         company_id: profile.company_id,
@@ -502,7 +560,7 @@ export async function bulkAssignCollaborators(payload: {
       "crear",
       "evaluation_assignments",
       payload.evaluator_id,
-      `[asignacion_masiva_evaluacion] Asignados ${uniqueCollabIds.length} colaboradores al evaluador ID ${payload.evaluator_id} para ciclo ${year}`
+      `[asignacion_masiva_evaluacion] Asignados ${eligibleCollabIds.length} colaboradores al evaluador ID ${payload.evaluator_id} para ciclo ${year}${blockedReasons.length > 0 ? ` (${blockedReasons.length} omitidos por regla de 6 meses)` : ""}`
     );
 
     try {
@@ -513,7 +571,7 @@ export async function bulkAssignCollaborators(payload: {
       console.warn("Revalidation non-fatal error:", e);
     }
 
-    return { success: true, count: uniqueCollabIds.length };
+    return { success: true, count: eligibleCollabIds.length, skippedCount: blockedReasons.length };
   } catch (err: any) {
     console.error("Exception in bulkAssignCollaborators:", err);
     return { error: err?.message || "Error en asignación masiva" };
@@ -616,20 +674,24 @@ export async function importAssignmentsFromExcelData(
     // Garantizar que los líderes/usuarios registrados en profiles con documento existan también en collaborators
     await syncProfilesToCollaborators(adminClient);
 
-    // 1. Cargar todos los colaboradores para mapear por número de documento
-    const { data: collabs } = await adminClient
-      .from("collaborators")
-      .select("id, document_number, full_name");
+    // 1. Cargar todos los colaboradores para mapear por número de documento (incluyendo estado y fecha de ingreso)
+    const [{ data: collabs }, confirmed6mIds] = await Promise.all([
+      adminClient
+        .from("collaborators")
+        .select("id, document_number, full_name, status, hire_date"),
+      getConfirmed6mCollaboratorIds(adminClient),
+    ]);
 
     const cleanDoc = (doc: any) => (doc || "").toString().replace(/[^0-9a-zA-Z]/g, "").trim();
 
-    const collabsByDoc: Record<string, { id: string; name: string }> = {};
-    (collabs || []).forEach((c) => {
+    const collabsByDoc: Record<string, { id: string; name: string; status?: string; hire_date?: string | null }> = {};
+    (collabs || []).forEach((c: any) => {
       if (c.document_number) {
         const raw = c.document_number.toString().trim();
         const clean = cleanDoc(raw);
-        collabsByDoc[raw] = { id: c.id, name: c.full_name };
-        if (clean) collabsByDoc[clean] = { id: c.id, name: c.full_name };
+        const item = { id: c.id, name: c.full_name, status: c.status, hire_date: c.hire_date };
+        collabsByDoc[raw] = item;
+        if (clean) collabsByDoc[clean] = item;
       }
     });
 
@@ -729,6 +791,31 @@ export async function importAssignmentsFromExcelData(
       }
 
       const existingEval = evalsMap[collab.id];
+
+      // Validar elegibilidad por antigüedad >= 6 meses (si no tiene ya evaluación creada en el ciclo)
+      if (!existingEval) {
+        const elig = evaluateCollaboratorEligibility({
+          status: collab.status,
+          hire_date: collab.hire_date,
+          isConfirmed6m: confirmed6mIds.has(collab.id),
+        });
+        if (!elig.eligible) {
+          errors.push({
+            fila: rowNum,
+            documento_colaborador: docCollab,
+            nombre_colaborador: nameCollab || collab.name || "—",
+            cargo_colaborador: cargoCollab || "—",
+            documento_lider: docLeader || "—",
+            nombre_lider: nameLeader || "—",
+            motivo: elig.reason || "No cumple el requisito de 6 meses activos en la empresa",
+            accion_sugerida:
+              elig.state === "pendiente_confirmacion"
+                ? "Confirmar continuidad/renovación del colaborador en Notificaciones"
+                : "Esperar a que cumpla 6 meses activos o verificar su fecha de ingreso",
+          });
+          return;
+        }
+      }
 
       validRows.push({
         company_id: profile.company_id,
@@ -860,11 +947,11 @@ export async function getCollaboratorsWithAssignmentStatus(year?: number) {
 
     await syncProfilesToCollaborators(adminClient);
 
-    const [collabsRes, assignmentsRes] = await Promise.all([
+    const [collabsRes, assignmentsRes, confirmed6mIds] = await Promise.all([
       adminClient
         .from("collaborators")
         .select(`
-          id, first_name, last_name, full_name, document_number, email, status,
+          id, first_name, last_name, full_name, document_number, email, status, hire_date,
           areas(name), positions(name)
         `)
         .eq("status", "activo")
@@ -873,6 +960,7 @@ export async function getCollaboratorsWithAssignmentStatus(year?: number) {
         .from("evaluation_assignments")
         .select("collaborator_id, evaluator_id, evaluator:profiles!evaluator_id(first_name, last_name)")
         .eq("evaluation_year", currentYear),
+      getConfirmed6mCollaboratorIds(adminClient),
     ]);
 
     const assignmentsMap: Record<string, { evaluatorId: string; evaluatorName: string }> = {};
@@ -893,16 +981,29 @@ export async function getCollaboratorsWithAssignmentStatus(year?: number) {
       });
     }
 
-    const result = (collabsRes.data || []).map((c: any) => ({
-      id: c.id,
-      full_name: c.full_name || `${c.first_name || ""} ${c.last_name || ""}`.trim(),
-      document_number: c.document_number,
-      area: Array.isArray(c.areas) ? c.areas[0]?.name : c.areas?.name || "Sin Área",
-      position: Array.isArray(c.positions) ? c.positions[0]?.name : c.positions?.name || "Sin Cargo",
-      isAssigned: !!assignmentsMap[c.id],
-      assignedLeaderId: assignmentsMap[c.id]?.evaluatorId || null,
-      assignedLeaderName: assignmentsMap[c.id]?.evaluatorName || null,
-    }));
+    const result = (collabsRes.data || []).map((c: any) => {
+      const elig = evaluateCollaboratorEligibility({
+        status: c.status,
+        hire_date: c.hire_date,
+        isConfirmed6m: confirmed6mIds.has(c.id),
+      });
+      return {
+        id: c.id,
+        full_name: c.full_name || `${c.first_name || ""} ${c.last_name || ""}`.trim(),
+        document_number: c.document_number,
+        hire_date: c.hire_date || null,
+        area: Array.isArray(c.areas) ? c.areas[0]?.name : c.areas?.name || "Sin Área",
+        position: Array.isArray(c.positions) ? c.positions[0]?.name : c.positions?.name || "Sin Cargo",
+        isAssigned: !!assignmentsMap[c.id],
+        assignedLeaderId: assignmentsMap[c.id]?.evaluatorId || null,
+        assignedLeaderName: assignmentsMap[c.id]?.evaluatorName || null,
+        isEligible: elig.eligible,
+        eligibilityState: elig.state,
+        eligibilityReason: elig.reason,
+        eligibleDateStr: elig.eligibleDateStr,
+        monthsTenure: elig.months,
+      };
+    });
 
     return { data: result };
   } catch (err) {

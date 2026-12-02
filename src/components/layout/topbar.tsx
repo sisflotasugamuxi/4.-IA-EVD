@@ -8,6 +8,7 @@ import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { logoutAction } from "@/app/actions/auth";
+import { getUnreadNotificationBadgeCount } from "@/app/actions/notifications";
 
 interface TopbarProps {
   collapsed: boolean;
@@ -24,6 +25,10 @@ const defaultUser = {
 
 export function Topbar({ collapsed, onMenuToggle, title }: TopbarProps) {
   const [showDropdown, setShowDropdown] = useState(false);
+  const [notifBadge, setNotifBadge] = useState<{ pendingCount: number; upcomingSoonCount: number }>({
+    pendingCount: 0,
+    upcomingSoonCount: 0,
+  });
   const [currentUser, setCurrentUser] = useState<{
     name: string;
     role: string;
@@ -51,6 +56,7 @@ export function Topbar({ collapsed, onMenuToggle, title }: TopbarProps) {
     if (path.startsWith("/evaluaciones/")) return "Detalle de Evaluación";
 
     if (path === "/reportes") return "Reportes y Estadísticas";
+    if (path === "/notificaciones") return "Centro de Notificaciones";
     if (path === "/perfil") return "Mi Perfil de Usuario";
     
     if (path === "/configuracion/categorias") return "Configuración de Categorías";
@@ -215,6 +221,28 @@ export function Topbar({ collapsed, onMenuToggle, title }: TopbarProps) {
     loadUser();
   }, []);
 
+  useEffect(() => {
+    if (currentUser?.roleName !== "admin" && currentUser?.roleName !== "rrhh") return;
+    let active = true;
+    async function loadNotifBadge() {
+      try {
+        const res = await getUnreadNotificationBadgeCount();
+        if (active && res.isAdminOrRrhh) {
+          setNotifBadge({
+            pendingCount: res.pendingCount,
+            upcomingSoonCount: res.upcomingSoonCount,
+          });
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+    loadNotifBadge();
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.roleName, pathname]);
+
   return (
     <header
       className={cn(
@@ -254,10 +282,26 @@ export function Topbar({ collapsed, onMenuToggle, title }: TopbarProps) {
         </button>
 
         {/* Notifications */}
-        <button className="relative p-2 rounded-xl hover:bg-slate-800/40 transition-colors cursor-pointer text-slate-200 hover:text-white">
+        <Link
+          href="/notificaciones"
+          title={
+            notifBadge.pendingCount > 0
+              ? `${notifBadge.pendingCount} colaborador(es) pendiente(s) de confirmar renovación (6 meses)`
+              : notifBadge.upcomingSoonCount > 0
+                ? `${notifBadge.upcomingSoonCount} colaborador(es) próximo(s) a cumplir 6 meses`
+                : "Centro de Notificaciones"
+          }
+          className="relative p-2 rounded-xl hover:bg-slate-800/40 transition-colors cursor-pointer text-slate-200 hover:text-white"
+        >
           <Bell className="w-5 h-5" />
-          <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-brand-500" />
-        </button>
+          {notifBadge.pendingCount > 0 ? (
+            <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#0084D5] text-white text-[10px] font-bold flex items-center justify-center shadow-sm ring-2 ring-[#012169]">
+              {notifBadge.pendingCount > 99 ? "99+" : notifBadge.pendingCount}
+            </span>
+          ) : notifBadge.upcomingSoonCount > 0 ? (
+            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400" />
+          ) : null}
+        </Link>
 
         {/* User Dropdown */}
         <div className="relative pl-2 border-l border-[#012169]/30 flex items-center">

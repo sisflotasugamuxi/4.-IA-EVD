@@ -21,6 +21,7 @@ import type { Collaborator } from "@/types";
 import { PdfPreviewModal } from "@/components/ui/pdf-preview-modal";
 import { SignatureInput } from "@/components/ui/signature-input";
 import { LoadingProgress, useLoadingProgress } from "@/components/ui/loading-progress";
+import { evaluateCollaboratorEligibility } from "@/lib/tenure";
 
 // ---- Types ----
 interface Question {
@@ -179,6 +180,20 @@ function NuevaEvaluacionContent() {
           return;
         }
         setCollaborators(res.data || []);
+        if (initialEvaluateeId && res.data) {
+          const pre = res.data.find((c: any) => c.id === initialEvaluateeId);
+          if (pre) {
+            const elig = evaluateCollaboratorEligibility({
+              status: pre.status,
+              hire_date: pre.hire_date,
+              isConfirmed6m: !!pre.tenure_confirmed_6m,
+            });
+            if (!elig.eligible) {
+              setSelectedCollaboratorId(null);
+              toast.error(`No se puede evaluar a ${pre.full_name}: ${elig.reason}`);
+            }
+          }
+        }
       } catch (err) {
         console.error(err);
         toast.error("Error al cargar colaboradores");
@@ -1050,21 +1065,52 @@ function NuevaEvaluacionContent() {
               )}
               {showDropdown && filteredCollaborators.length > 0 && (
                 <div className="absolute top-full left-0 right-0 mt-1 rounded-lg sm:rounded-xl border border-border bg-popover text-popover-foreground shadow-xl z-50 max-h-40 sm:max-h-56 overflow-y-auto">
-                  {filteredCollaborators.map((collab) => (
-                    <button
-                      key={collab.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedCollaboratorId(collab.id);
-                        setSearchTerm("");
-                        setShowDropdown(false);
-                      }}
-                      className="w-full text-left px-3 py-2 sm:px-4 sm:py-2.5 hover:bg-accent hover:text-accent-foreground transition-colors border-b border-border/50 last:border-b-0 text-xs sm:text-sm"
-                    >
-                      <p className="font-medium truncate">{collab.full_name}</p>
-                      <p className="text-xs text-muted-foreground/85 truncate">{collab.document_number}</p>
-                    </button>
-                  ))}
+                  {filteredCollaborators.map((collab: any) => {
+                    const elig = evaluateCollaboratorEligibility({
+                      status: collab.status,
+                      hire_date: collab.hire_date,
+                      isConfirmed6m: !!collab.tenure_confirmed_6m,
+                    });
+                    const isBlocked = !elig.eligible;
+                    return (
+                      <button
+                        key={collab.id}
+                        type="button"
+                        onClick={() => {
+                          if (isBlocked) {
+                            toast.error(`No habilitado para evaluación: ${elig.reason}`);
+                            return;
+                          }
+                          setSelectedCollaboratorId(collab.id);
+                          setSearchTerm("");
+                          setShowDropdown(false);
+                        }}
+                        title={isBlocked ? elig.reason || "Requiere mínimo 6 meses activos" : undefined}
+                        className={cn(
+                          "w-full text-left px-3 py-2 sm:px-4 sm:py-2.5 transition-colors border-b border-border/50 last:border-b-0 text-xs sm:text-sm flex items-center justify-between gap-2",
+                          isBlocked
+                            ? "opacity-60 cursor-not-allowed bg-muted/30"
+                            : "hover:bg-accent hover:text-accent-foreground"
+                        )}
+                      >
+                        <div className="min-w-0">
+                          <p className="font-medium truncate">{collab.full_name}</p>
+                          <p className="text-xs text-muted-foreground/85 truncate">{collab.document_number}</p>
+                        </div>
+                        {isBlocked && (
+                          <span className="flex-shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
+                            {elig.state === "pendiente_confirmacion"
+                              ? "Pend. confirmar 6m"
+                              : elig.state === "menor_6_meses"
+                                ? `< 6 meses (${elig.eligibleDateStr || ""})`
+                                : elig.state === "inactivo"
+                                  ? "Inactivo"
+                                  : "Sin fecha ingreso"}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>

@@ -2,7 +2,8 @@
 
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
-import { createAdminClient, getCurrentLeaderScope } from "@/lib/supabase/server";
+import { createAdminClient, getCurrentLeaderScope, getConfirmed6mCollaboratorIds } from "@/lib/supabase/server";
+import { evaluateCollaboratorEligibility } from "@/lib/tenure";
 import { revalidatePath, unstable_noStore as noStore } from "next/cache";
 import { Resend } from "resend";
 import { logAudit } from "./audit";
@@ -419,11 +420,27 @@ export async function saveEvaluation(payload: any) {
   if (!profile?.company_id) throw new Error("Compañía no encontrada");
 
   // Obtener datos del evaluado
-  const { data: evaluatee } = await adminClient
-    .from("collaborators")
-    .select("document_type, document_number, email")
-    .eq("id", payload.evaluatee_id)
-    .single();
+  const [{ data: evaluatee }, confirmed6mIds] = await Promise.all([
+    adminClient
+      .from("collaborators")
+      .select("id, full_name, document_type, document_number, email, status, hire_date")
+      .eq("id", payload.evaluatee_id)
+      .single(),
+    getConfirmed6mCollaboratorIds(adminClient),
+  ]);
+
+  if (evaluatee) {
+    const elig = evaluateCollaboratorEligibility({
+      status: evaluatee.status,
+      hire_date: evaluatee.hire_date,
+      isConfirmed6m: confirmed6mIds.has(evaluatee.id),
+    });
+    if (!elig.eligible) {
+      return {
+        error: `No se puede evaluar a ${evaluatee.full_name || "este colaborador"}: ${elig.reason}`,
+      };
+    }
+  }
 
   // Obtener datos del evaluador y su rol
   const { data: evaluator } = await adminClient

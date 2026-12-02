@@ -15,6 +15,7 @@ import type { Collaborator } from "@/types";
 
 import { getCollaborators } from "@/app/actions/collaborators";
 import { LoadingProgress, useLoadingProgress } from "@/components/ui/loading-progress";
+import { evaluateCollaboratorEligibility } from "@/lib/tenure";
 
 const STATUS_COLORS: Record<string, string> = {
   activo: "text-success-600 bg-success-50 border-success-200 dark:bg-success-950/30",
@@ -24,14 +25,17 @@ const STATUS_COLORS: Record<string, string> = {
   incapacidad: "text-warning-600 bg-warning-50 border-warning-200 dark:bg-warning-950/30",
 };
 
-function isEvdRequired(hireDateStr?: string | null): boolean {
-  if (!hireDateStr) return true;
-  const hireDate = new Date(hireDateStr);
-  if (isNaN(hireDate.getTime())) return true;
-  const now = new Date();
-  let months = (now.getFullYear() - hireDate.getFullYear()) * 12 + (now.getMonth() - hireDate.getMonth());
-  if (now.getDate() < hireDate.getDate()) months--;
-  return months >= 6;
+function getCollabEligibility(collab: any) {
+  return evaluateCollaboratorEligibility({
+    status: collab?.status || "activo",
+    hire_date: collab?.hire_date,
+    isConfirmed6m: !!collab?.tenure_confirmed_6m,
+  });
+}
+
+function isEvdRequired(hireDateStr?: string | null, collab?: any): boolean {
+  if (collab) return getCollabEligibility(collab).eligible;
+  return evaluateCollaboratorEligibility({ status: "activo", hire_date: hireDateStr, isConfirmed6m: false }).eligible;
 }
 
 export default function ColaboradoresPage() {
@@ -92,7 +96,7 @@ export default function ColaboradoresPage() {
       c.email?.toLowerCase().includes(search.toLowerCase());
     const matchesArea = !selectedArea || c.area?.name === selectedArea;
     const matchesStatus = !selectedStatus || c.status === selectedStatus;
-    const isReq = isEvdRequired(c.hire_date);
+    const isReq = isEvdRequired(c.hire_date, c);
     const matchesEvd = !selectedEvdRequirement ||
       (selectedEvdRequirement === "requerido" && isReq) ||
       (selectedEvdRequirement === "no_requerido" && !isReq);
@@ -134,8 +138,8 @@ export default function ColaboradoresPage() {
       valA = a.hire_date ? new Date(a.hire_date).getTime() : 0;
       valB = b.hire_date ? new Date(b.hire_date).getTime() : 0;
     } else if (sortField === "evd_required") {
-      valA = isEvdRequired(a.hire_date) ? 1 : 0;
-      valB = isEvdRequired(b.hire_date) ? 1 : 0;
+      valA = isEvdRequired(a.hire_date, a) ? 1 : 0;
+      valB = isEvdRequired(b.hire_date, b) ? 1 : 0;
     } else if (sortField === "eval_status") {
       valA = a.has_evaluated_current_year ? 1 : 0;
       valB = b.has_evaluated_current_year ? 1 : 0;
@@ -158,8 +162,8 @@ export default function ColaboradoresPage() {
   const stats = {
     total: filtered.length,
     activos: filtered.filter((c: any) => c.status === "activo").length,
-    requeridos: filtered.filter((c: any) => c.status === "activo" && isEvdRequired(c.hire_date)).length,
-    noRequeridos: filtered.filter((c: any) => c.status === "activo" && !isEvdRequired(c.hire_date)).length,
+    requeridos: filtered.filter((c: any) => c.status === "activo" && isEvdRequired(c.hire_date, c)).length,
+    noRequeridos: filtered.filter((c: any) => c.status === "activo" && !isEvdRequired(c.hire_date, c)).length,
     inactivos: filtered.filter((c: any) => c.status !== "activo").length,
   };
 
@@ -541,15 +545,34 @@ export default function ColaboradoresPage() {
                     </td>
                     {/* EVD Requirement */}
                     <td className="px-3 py-3 hidden sm:table-cell">
-                      {isEvdRequired(collab.hire_date) ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border border-[#012169]/20 bg-[#012169]/10 text-[#012169] dark:bg-[#0084d5]/20 dark:text-[#38bdf8] dark:border-[#0084d5]/30">
-                          Requerido
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border border-slate-300 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700" title="Menos de 6 meses de antigüedad">
-                          No Requerido
-                        </span>
-                      )}
+                      {(() => {
+                        const elig = getCollabEligibility(collab);
+                        if (elig.eligible) {
+                          return (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border border-[#012169]/20 bg-[#012169]/10 text-[#012169] dark:bg-[#0084d5]/20 dark:text-[#38bdf8] dark:border-[#0084d5]/30">
+                              Requerido
+                            </span>
+                          );
+                        }
+                        if (elig.state === "pendiente_confirmacion") {
+                          return (
+                            <span
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border border-amber-300 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
+                              title={elig.reason || "Pendiente confirmación 6 meses"}
+                            >
+                              Confirmar 6m
+                            </span>
+                          );
+                        }
+                        return (
+                          <span
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border border-slate-300 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
+                            title={elig.reason || "Menos de 6 meses de antigüedad"}
+                          >
+                            No Requerido
+                          </span>
+                        );
+                      })()}
                     </td>
                     {/* EVD Current Year Status */}
                     <td className="px-3 py-3 hidden sm:table-cell">

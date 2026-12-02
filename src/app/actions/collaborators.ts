@@ -4,7 +4,8 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { logAudit } from "./audit";
-import { createAdminClient, getCurrentLeaderScope } from "@/lib/supabase/server";
+import { createAdminClient, getCurrentLeaderScope, getConfirmed6mCollaboratorIds } from "@/lib/supabase/server";
+import { evaluateCollaboratorEligibility } from "@/lib/tenure";
 
 function getSupabaseAdmin() {
   return createAdminClient();
@@ -104,8 +105,15 @@ export async function createCollaborator(collaboratorData: any) {
   }
 
   // Si un líder crea el colaborador (o si se especificó un líder responsable), enlazarlo automáticamente en evaluation_assignments
+  // SOLO si cumple la regla de elegibilidad (>= 6 meses activos sin requerir confirmación pendiente)
   const targetLeaderProfileId = isCreatorLeader ? userData.user.id : responsibleManagerId;
-  if (targetLeaderProfileId && data?.id) {
+  const eligibilityCheck = evaluateCollaboratorEligibility({
+    status: dataToInsert.status,
+    hire_date: dataToInsert.hire_date,
+    isConfirmed6m: false,
+  });
+
+  if (targetLeaderProfileId && data?.id && eligibilityCheck.eligible) {
     try {
       const currentYear = new Date().getFullYear();
       await adminClient
@@ -154,7 +162,7 @@ export async function getCollaborators() {
     const adminClient = getSupabaseAdmin();
     const currentYear = new Date().getFullYear();
 
-    const [collabsRes, evalsRes, scope] = await Promise.all([
+    const [collabsRes, evalsRes, scope, confirmed6mIds] = await Promise.all([
       adminClient
         .from("collaborators")
         .select(`
@@ -166,7 +174,8 @@ export async function getCollaborators() {
       adminClient
         .from("evaluations")
         .select("id, evaluatee_id, evaluation_year, status, created_at"),
-      getCurrentLeaderScope()
+      getCurrentLeaderScope(),
+      getConfirmed6mCollaboratorIds(adminClient),
     ]);
 
     if (collabsRes.error) {
@@ -197,7 +206,8 @@ export async function getCollaborators() {
 
     const enhancedData = sourceCollabs.map((collab: any) => ({
       ...collab,
-      has_evaluated_current_year: completedCurrentYearCollabs.has(collab.id)
+      has_evaluated_current_year: completedCurrentYearCollabs.has(collab.id),
+      tenure_confirmed_6m: confirmed6mIds.has(collab.id),
     }));
 
     return { data: enhancedData, error: null };
@@ -427,36 +437,79 @@ export async function importCollaborators(rows: any[]) {
     });
   }
 
-  // Bulk upsert
+  // Bulk upsert (conservando la fecha de ingreso más antigua en caso de renovación de contrato)
   if (recordsToInsert.length > 0) {
+    // Deduplicar por document_number dentro del mismo archivo
+    const dedupMap = new Map<string, any>();
+    for (const rec of recordsToInsert) {
+      if (rec.document_number) dedupMap.set(rec.document_number, rec);
+    }
+    const dedupedRecords = Array.from(dedupMap.values());
+
+    // Consultar colaboradores existentes para no sobrescribir una fecha de ingreso más antigua con una renovación
+    const { data: existingCollabs } = await adminClient
+      .from("collaborators")
+      .select("document_number, hire_date, email, phone")
+      .eq("company_id", companyId);
+
+    const existingByDoc = new Map(
+      (existingCollabs || []).map((c: any) => [String(c.document_number || "").trim(), c])
+    );
+
+    const safeRecords = dedupedRecords.map((rec) => {
+      const prev = existingByDoc.get(String(rec.document_number || "").trim());
+      if (!prev) return rec;
+      const preservedHireDate =
+        prev.hire_date && rec.hire_date
+          ? (prev.hire_date < rec.hire_date ? prev.hire_date : rec.hire_date)
+          : (prev.hire_date || rec.hire_date);
+      return {
+        ...rec,
+        hire_date: preservedHireDate,
+        email: rec.email || prev.email || null,
+        phone: rec.phone || prev.phone || null,
+      };
+    });
+
     const { data: upsertedCollabs, error } = await adminClient
       .from("collaborators")
-      .upsert(recordsToInsert, { onConflict: 'company_id,document_number' })
-      .select("id");
+      .upsert(safeRecords, { onConflict: 'company_id,document_number' })
+      .select("id, status, hire_date");
 
     if (error) {
       console.error("Error bulk upserting:", error);
       return { error: error.message };
     }
 
-    // Si quien importa es un líder, asignar automáticamente los colaboradores importados a este líder
+    // Si quien importa es un líder, asignar automáticamente SOLO los colaboradores elegibles (>= 6 meses activos)
     if (isCreatorLeader && upsertedCollabs && upsertedCollabs.length > 0) {
       try {
         const currentYear = new Date().getFullYear();
-        const assignmentsPayload = upsertedCollabs.map((c: any) => ({
-          company_id: companyId,
-          evaluation_year: currentYear,
-          evaluator_id: userData.user.id,
-          collaborator_id: c.id,
-          status: "pendiente",
-          notes: "Asignado automáticamente al ser importado por el líder.",
-          assigned_by: userData.user.id,
-          updated_at: new Date().toISOString(),
-        }));
+        const confirmed6mIds = await getConfirmed6mCollaboratorIds(adminClient);
+        const eligibleCollabs = upsertedCollabs.filter((c: any) =>
+          evaluateCollaboratorEligibility({
+            status: c.status,
+            hire_date: c.hire_date,
+            isConfirmed6m: confirmed6mIds.has(c.id),
+          }).eligible
+        );
 
-        await adminClient
-          .from("evaluation_assignments")
-          .upsert(assignmentsPayload, { onConflict: "evaluation_year,collaborator_id" });
+        if (eligibleCollabs.length > 0) {
+          const assignmentsPayload = eligibleCollabs.map((c: any) => ({
+            company_id: companyId,
+            evaluation_year: currentYear,
+            evaluator_id: userData.user.id,
+            collaborator_id: c.id,
+            status: "pendiente",
+            notes: "Asignado automáticamente al ser importado por el líder.",
+            assigned_by: userData.user.id,
+            updated_at: new Date().toISOString(),
+          }));
+
+          await adminClient
+            .from("evaluation_assignments")
+            .upsert(assignmentsPayload, { onConflict: "evaluation_year,collaborator_id" });
+        }
       } catch (asgErr) {
         console.warn("Warning linking imported collaborators to leader:", asgErr);
       }

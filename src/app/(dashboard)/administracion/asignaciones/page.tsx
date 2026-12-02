@@ -328,9 +328,11 @@ export default function AsignacionesPage() {
     return leadersList.find((l) => l.id === manualLeaderId) || null;
   }, [leadersList, manualLeaderId]);
 
-  // Acciones de selección en lote para colaboradores en modal manual
+  // Acciones de selección en lote para colaboradores en modal manual (solo elegibles >= 6 meses)
   const handleSelectAllVisibleCollabs = () => {
-    const visibleIds = filteredCollabsForManual.map((c) => c.id);
+    const visibleIds = filteredCollabsForManual
+      .filter((c) => c.isEligible !== false)
+      .map((c) => c.id);
     setManualCollabIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
   };
 
@@ -2147,31 +2149,42 @@ NOTIFY pgrst, 'reload schema';`;
                         ) : (
                           filteredCollabsForManual.map((collab) => {
                             const isChecked = manualCollabIds.includes(collab.id);
+                            const isBlocked = collab.isEligible === false;
                             return (
                               <div
                                 key={collab.id}
-                                draggable
+                                draggable={!isBlocked}
                                 onDragStart={(e) => {
+                                  if (isBlocked) return;
                                   e.dataTransfer.setData("text/plain", collab.id);
                                 }}
                                 onClick={() => {
+                                  if (isBlocked) {
+                                    toast.error(collab.eligibilityReason || "Colaborador bloqueado: requiere mínimo 6 meses activos en la empresa.");
+                                    return;
+                                  }
                                   if (isChecked) {
                                     setManualCollabIds((prev) => prev.filter((id) => id !== collab.id));
                                   } else {
                                     setManualCollabIds((prev) => [...prev, collab.id]);
                                   }
                                 }}
+                                title={isBlocked ? collab.eligibilityReason || "Requiere mínimo 6 meses activos" : undefined}
                                 className={cn(
-                                  "p-2.5 flex items-center justify-between gap-3 cursor-pointer text-xs transition-colors hover:bg-muted/40 select-none",
-                                  isChecked && "bg-blue-50/70 dark:bg-blue-950/30"
+                                  "p-2.5 flex items-center justify-between gap-3 text-xs transition-colors select-none",
+                                  isBlocked
+                                    ? "opacity-60 cursor-not-allowed bg-muted/20"
+                                    : "cursor-pointer hover:bg-muted/40",
+                                  !isBlocked && isChecked && "bg-blue-50/70 dark:bg-blue-950/30"
                                 )}
                               >
                                 <div className="flex items-center gap-2.5 min-w-0 pr-2">
                                   <input
                                     type="checkbox"
-                                    checked={isChecked}
+                                    checked={!isBlocked && isChecked}
+                                    disabled={isBlocked}
                                     onChange={() => {}} // Manejado por onClick del contenedor
-                                    className="rounded border-slate-300 text-[#012169] focus:ring-0 cursor-pointer w-4 h-4 flex-shrink-0"
+                                    className="rounded border-slate-300 text-[#012169] focus:ring-0 cursor-pointer disabled:cursor-not-allowed w-4 h-4 flex-shrink-0"
                                   />
                                   <div className="w-7 h-7 rounded-lg bg-muted text-muted-foreground flex items-center justify-center font-bold text-[10px] flex-shrink-0">
                                     {collab.full_name
@@ -2192,9 +2205,20 @@ NOTIFY pgrst, 'reload schema';`;
                                   </div>
                                 </div>
 
-                                {/* Estado actual de asignación */}
+                                {/* Estado actual de asignación / elegibilidad */}
                                 <div className="flex-shrink-0">
-                                  {collab.isAssigned ? (
+                                  {isBlocked ? (
+                                    <span
+                                      className="text-[10px] font-semibold px-2 py-0.5 rounded-md block whitespace-nowrap bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
+                                      title={collab.eligibilityReason || "No elegible (< 6 meses)"}
+                                    >
+                                      {collab.eligibilityState === "pendiente_confirmacion"
+                                        ? "Confirmar 6m (Notif.)"
+                                        : collab.eligibilityState === "menor_6_meses"
+                                          ? `< 6 meses · ${collab.eligibleDateStr || ""}`
+                                          : "Sin fecha ingreso"}
+                                    </span>
+                                  ) : collab.isAssigned ? (
                                     <span
                                       className={cn(
                                         "text-[10px] font-semibold px-2 py-0.5 rounded-md block whitespace-nowrap",

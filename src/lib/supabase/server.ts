@@ -85,7 +85,7 @@ export async function syncProfilesToCollaborators(adminClient?: any) {
         area_id: "c3d87931-05d5-47ec-8c9b-9aac0409d63c",
         status: p.active === false ? "inactivo" : "activo",
         active: p.active !== false,
-        hire_date: "2025-01-01",
+        hire_date: null,
       });
       // Evitar duplicados si dos perfiles comparten documento
       collabByDoc.set(cd, "pending");
@@ -113,6 +113,30 @@ export async function syncProfilesToCollaborators(adminClient?: any) {
   } catch (err) {
     console.warn("syncProfilesToCollaborators warning:", err);
   }
+}
+
+/**
+ * Retorna el conjunto de collaborator_id cuya continuidad al cumplir 6 meses
+ * ya fue confirmada explícitamente por Administrador o Gestión Humana.
+ */
+export async function getConfirmed6mCollaboratorIds(adminClient?: any): Promise<Set<string>> {
+  const confirmed = new Set<string>();
+  try {
+    const sb = adminClient || createAdminClient();
+    const { data, error } = await sb
+      .from("notifications")
+      .select("related_id")
+      .eq("related_type", "tenure_6m_confirmed");
+
+    if (!error && data) {
+      data.forEach((row: any) => {
+        if (row.related_id) confirmed.add(row.related_id);
+      });
+    }
+  } catch (err) {
+    console.warn("getConfirmed6mCollaboratorIds warning:", err);
+  }
+  return confirmed;
 }
 
 export interface LeaderScope {
