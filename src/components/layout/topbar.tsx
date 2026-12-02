@@ -286,7 +286,7 @@ export function Topbar({ collapsed, onMenuToggle, title }: TopbarProps) {
           href="/notificaciones"
           title={
             notifBadge.pendingCount > 0
-              ? `${notifBadge.pendingCount} colaborador(es) pendiente(s) de confirmar renovación (6 meses)`
+              ? `${notifBadge.pendingCount} alerta(s) pendiente(s) en Centro de Notificaciones`
               : notifBadge.upcomingSoonCount > 0
                 ? `${notifBadge.upcomingSoonCount} colaborador(es) próximo(s) a cumplir 6 meses`
                 : "Centro de Notificaciones"

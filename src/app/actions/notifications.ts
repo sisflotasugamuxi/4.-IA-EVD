@@ -76,6 +76,33 @@ export interface TenureDecisionItem {
   createdAt: string;
 }
 
+export interface NewEligibleLeaderItem {
+  collaboratorId: string;
+  documentNumber: string;
+  fullName: string;
+  position: string;
+  area: string;
+  hireDate: string;
+  months: number;
+  createdAt: string;
+}
+
+async function fetchAllIds(adminClient: any, table: string, selectStr: string, filterFn?: (q: any) => any) {
+  let all: any[] = [];
+  let from = 0;
+  const pageSize = 1000;
+  while (true) {
+    let q = adminClient.from(table).select(selectStr).range(from, from + pageSize - 1);
+    if (filterFn) q = filterFn(q);
+    const { data, error } = await q;
+    if (error) break;
+    all = all.concat(data || []);
+    if (!data || data.length < pageSize) break;
+    from += pageSize;
+  }
+  return all;
+}
+
 /**
  * Sincroniza automáticamente alertas de cumplimiento de 6 meses para Admin y RRHH
  * y retorna el resumen completo del Centro de Notificaciones.
@@ -84,6 +111,7 @@ export async function syncAndGetTenureNotifications(): Promise<{
   isAdminOrRrhh: boolean;
   unreadCount: number;
   pendingConfirmation: TenureReviewItem[];
+  newEligibleNoLeader: NewEligibleLeaderItem[];
   upcomingSixMonths: TenureReviewItem[];
   recentDecisions: TenureDecisionItem[];
   error?: string;
@@ -96,6 +124,7 @@ export async function syncAndGetTenureNotifications(): Promise<{
         isAdminOrRrhh: false,
         unreadCount: 0,
         pendingConfirmation: [],
+        newEligibleNoLeader: [],
         upcomingSixMonths: [],
         recentDecisions: [],
         error: "No autenticado",
@@ -107,16 +136,18 @@ export async function syncAndGetTenureNotifications(): Promise<{
         isAdminOrRrhh: false,
         unreadCount: 0,
         pendingConfirmation: [],
+        newEligibleNoLeader: [],
         upcomingSixMonths: [],
         recentDecisions: [],
       };
     }
 
     const adminClient = createAdminClient();
+    const currentYear = new Date().getFullYear();
 
-    // 1. Consultar colaboradores activos ingresados después de la fecha base (2026-06-02),
-    //    notificaciones previas de seguimiento 6m, evaluaciones existentes y perfiles Admin/RRHH.
-    const [collabsRes, notifsRes, evalsRes, adminProfilesRes] = await Promise.all([
+    // 1. Consultar colaboradores activos ingresados después de la fecha base,
+    //    notificaciones de seguimiento 6m y nuevos elegibles sin líder, evaluaciones, asignaciones y perfiles Admin/RRHH.
+    const [collabsRes, notifsRes, evalsList, assignsList, adminProfilesRes] = await Promise.all([
       adminClient
         .from("collaborators")
         .select("id, company_id, document_number, first_name, last_name, full_name, hire_date, termination_date, status, areas(name), positions(name)")
@@ -126,11 +157,16 @@ export async function syncAndGetTenureNotifications(): Promise<{
       adminClient
         .from("notifications")
         .select("id, user_id, title, message, related_id, related_type, read, created_at")
-        .in("related_type", ["tenure_6m_review", "tenure_6m_confirmed", "tenure_6m_inactivated"])
+        .in("related_type", [
+          "tenure_6m_review",
+          "tenure_6m_confirmed",
+          "tenure_6m_inactivated",
+          "new_eligible_no_leader",
+          "new_eligible_dismissed",
+        ])
         .order("created_at", { ascending: false }),
-      adminClient
-        .from("evaluations")
-        .select("evaluatee_id"),
+      fetchAllIds(adminClient, "evaluations", "evaluatee_id"),
+      fetchAllIds(adminClient, "evaluation_assignments", "collaborator_id, year", (q) => q.eq("year", currentYear)),
       adminClient
         .from("profiles")
         .select("id, company_id, roles!inner(name)")
@@ -140,21 +176,81 @@ export async function syncAndGetTenureNotifications(): Promise<{
 
     const collabs = collabsRes.data || [];
     const existingNotifs = notifsRes.data || [];
-    const evaluatedCollabIds = new Set((evalsRes.data || []).map((e: any) => e.evaluatee_id).filter(Boolean));
+    const evaluatedCollabIds = new Set(evalsList.map((e: any) => e.evaluatee_id).filter(Boolean));
+    const assignedCollabIds = new Set(assignsList.map((a: any) => a.collaborator_id).filter(Boolean));
     const adminProfiles = adminProfilesRes.data || [];
 
     const confirmedIds = new Set<string>();
     const inactivatedIds = new Set<string>();
     const existingReviewByUserCollab = new Set<string>();
+    const newEligibleCreatedAtByCollab = new Map<string, string>();
+    const dismissedNewEligibleIds = new Set<string>();
 
     existingNotifs.forEach((n: any) => {
       if (!n.related_id) return;
       if (n.related_type === "tenure_6m_confirmed") confirmedIds.add(n.related_id);
       if (n.related_type === "tenure_6m_inactivated") inactivatedIds.add(n.related_id);
+      if (n.related_type === "new_eligible_no_leader") {
+        confirmedIds.add(n.related_id);
+        if (!newEligibleCreatedAtByCollab.has(n.related_id)) {
+          newEligibleCreatedAtByCollab.set(n.related_id, n.created_at);
+        }
+      }
+      if (n.related_type === "new_eligible_dismissed") {
+        confirmedIds.add(n.related_id);
+        dismissedNewEligibleIds.add(n.related_id);
+      }
       if (n.related_type === "tenure_6m_review" && n.user_id) {
         existingReviewByUserCollab.add(`${n.user_id}:${n.related_id}`);
       }
     });
+
+    // 2. Resolver nuevos colaboradores > 6 meses sincronizados desde Excel que aún no tienen líder asignado
+    const candidateNewEligibleIds = Array.from(newEligibleCreatedAtByCollab.keys()).filter(
+      (id) => !dismissedNewEligibleIds.has(id)
+    );
+    const newEligibleNoLeader: NewEligibleLeaderItem[] = [];
+    const autoDismissIds: string[] = [];
+
+    if (candidateNewEligibleIds.length > 0) {
+      const { data: newEligibleCollabs } = await adminClient
+        .from("collaborators")
+        .select("id, document_number, first_name, last_name, full_name, hire_date, status, areas(name), positions(name)")
+        .in("id", candidateNewEligibleIds);
+
+      for (const c of (newEligibleCollabs || []) as any[]) {
+        if (c.status !== "activo" || assignedCollabIds.has(c.id) || evaluatedCollabIds.has(c.id)) {
+          autoDismissIds.push(c.id);
+          continue;
+        }
+        const tenure = calculateTenureInfo(c.hire_date);
+        const fullName = c.full_name || `${c.first_name || ""} ${c.last_name || ""}`.trim();
+        const posName = Array.isArray(c.positions) ? c.positions[0]?.name : c.positions?.name || "Sin Cargo";
+        const areaName = Array.isArray(c.areas) ? c.areas[0]?.name : c.areas?.name || "Sin Área";
+        newEligibleNoLeader.push({
+          collaboratorId: c.id,
+          documentNumber: c.document_number || "—",
+          fullName,
+          position: posName,
+          area: areaName,
+          hireDate: tenure.hireDateStr || c.hire_date || "",
+          months: tenure.months,
+          createdAt: newEligibleCreatedAtByCollab.get(c.id) || new Date().toISOString(),
+        });
+      }
+
+      if (autoDismissIds.length > 0) {
+        await adminClient
+          .from("notifications")
+          .update({
+            related_type: "new_eligible_dismissed",
+            read: true,
+            read_at: new Date().toISOString(),
+          })
+          .in("related_id", autoDismissIds)
+          .eq("related_type", "new_eligible_no_leader");
+      }
+    }
 
     const pendingConfirmation: TenureReviewItem[] = [];
     const upcomingSixMonths: TenureReviewItem[] = [];
@@ -218,6 +314,7 @@ export async function syncAndGetTenureNotifications(): Promise<{
     }
 
     upcomingSixMonths.sort((a, b) => a.daysUntilSixMonths - b.daysUntilSixMonths);
+    newEligibleNoLeader.sort((a, b) => a.fullName.localeCompare(b.fullName));
 
     // Historial deduplicado por collaboratorId
     const seenDecisions = new Set<string>();
@@ -242,8 +339,9 @@ export async function syncAndGetTenureNotifications(): Promise<{
 
     return {
       isAdminOrRrhh: true,
-      unreadCount: pendingConfirmation.length,
+      unreadCount: pendingConfirmation.length + newEligibleNoLeader.length,
       pendingConfirmation,
+      newEligibleNoLeader,
       upcomingSixMonths,
       recentDecisions: recentDecisions.slice(0, 30),
     };
@@ -253,6 +351,7 @@ export async function syncAndGetTenureNotifications(): Promise<{
       isAdminOrRrhh: false,
       unreadCount: 0,
       pendingConfirmation: [],
+      newEligibleNoLeader: [],
       upcomingSixMonths: [],
       recentDecisions: [],
       error: err?.message || "Error al cargar notificaciones",
@@ -277,11 +376,40 @@ export async function getUnreadNotificationBadgeCount(): Promise<{
     const upcomingSoonCount = res.upcomingSixMonths.filter((u) => u.daysUntilSixMonths <= 15).length;
     return {
       isAdminOrRrhh: true,
-      pendingCount: res.pendingConfirmation.length,
+      pendingCount: res.pendingConfirmation.length + res.newEligibleNoLeader.length,
       upcomingSoonCount,
     };
   } catch {
     return { isAdminOrRrhh: false, pendingCount: 0, upcomingSoonCount: 0 };
+  }
+}
+
+/**
+ * Marca como revisada la alerta de un nuevo colaborador > 6 meses sin líder asignado.
+ */
+export async function dismissNewEligibleNotification(collaboratorId: string) {
+  try {
+    const currentUser = await getCurrentUserWithRole();
+    if (!currentUser || !currentUser.isAdminOrRrhh) {
+      return { error: "Solo Administrador o Gestión Humana pueden gestionar estas notificaciones." };
+    }
+
+    const adminClient = createAdminClient();
+    await adminClient
+      .from("notifications")
+      .update({
+        related_type: "new_eligible_dismissed",
+        read: true,
+        read_at: new Date().toISOString(),
+      })
+      .eq("related_id", collaboratorId)
+      .eq("related_type", "new_eligible_no_leader");
+
+    revalidatePath("/notificaciones");
+    return { success: true };
+  } catch (err: any) {
+    console.error("Error in dismissNewEligibleNotification:", err);
+    return { error: err?.message || "Error al descartar notificación" };
   }
 }
 
