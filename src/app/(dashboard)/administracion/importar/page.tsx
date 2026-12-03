@@ -15,9 +15,7 @@ import {
   RefreshCw,
   Clock,
   UserPlus,
-  UserCheck,
   UserMinus,
-  ShieldCheck,
   Bell,
   Search,
   ArrowRight,
@@ -727,10 +725,10 @@ export default function ImportarPage() {
             Volver a Colaboradores
           </Link>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">
-            Importación Masiva y Sincronización de Nómina
+            Importación Masiva
           </h1>
           <p className="text-muted-foreground text-sm">
-            Actualiza fechas de ingreso, detecta colaboradores nuevos y conéctalos automáticamente con Notificaciones (regla &gt; 6 meses).
+            Carga colaboradores desde Excel o actualiza las fechas y novedades de nómina
           </p>
         </div>
 
@@ -764,26 +762,14 @@ export default function ImportarPage() {
             <RefreshCw className="w-5 h-5" />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <p className="text-sm font-bold truncate">Sincronizar Nómina / Contratos (Excel)</p>
-              <span
-                className={cn(
-                  "text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap",
-                  mode === "sync"
-                    ? "bg-[#0084D5] text-white"
-                    : "bg-[#0084D5]/10 text-[#0084D5]"
-                )}
-              >
-                Recomendado
-              </span>
-            </div>
+            <p className="text-sm font-bold truncate">Actualizar Nómina / Contratos (Excel)</p>
             <p
               className={cn(
                 "text-xs truncate mt-0.5",
                 mode === "sync" ? "text-slate-200" : "text-muted-foreground"
               )}
             >
-              Sube tu Excel de contratos · Vista previa + alertas automáticas 6 meses
+              Sube el archivo de contratos para revisar cambios y personal nuevo
             </p>
           </div>
         </button>
@@ -833,52 +819,17 @@ export default function ImportarPage() {
               exit={{ opacity: 0, y: -12 }}
               className="space-y-4"
             >
-              {/* Garantías de seguridad y flujo */}
-              <div className="rounded-2xl border border-[#0084D5]/25 bg-[#012169]/[0.03] dark:bg-[#0084D5]/10 p-5 space-y-3">
-                <div className="flex items-center gap-2 text-sm font-bold text-[#012169] dark:text-[#38bdf8]">
-                  <ShieldCheck className="w-5 h-5" />
-                  ¿Cómo funciona la Sincronización Mensual Inteligente?
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-muted-foreground">
-                  <div className="flex items-start gap-2.5 p-3 rounded-xl bg-card border">
-                    <Clock className="w-4 h-4 text-[#0084D5] mt-0.5 flex-shrink-0" />
-                    <div>
-                      <p className="font-bold text-foreground">Nuevos ≤ 6 meses → Seguimiento</p>
-                      <p className="mt-0.5">
-                        Se crean bloqueados para evaluación y aparecen automáticamente en{" "}
-                        <strong>Notificaciones</strong> hasta superar los 6 meses y confirmar continuidad.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-2.5 p-3 rounded-xl bg-card border">
-                    <UserPlus className="w-4 h-4 text-[#012169] dark:text-[#38bdf8] mt-0.5 flex-shrink-0" />
-                    <div>
-                      <p className="font-bold text-foreground">Nuevos &gt; 6 meses → Alerta Líder</p>
-                      <p className="mt-0.5">
-                        Se crean habilitados y envían alerta a Admin y RRHH en{" "}
-                        <strong>Notificaciones</strong> para asignarles líder evaluador.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-2.5 p-3 rounded-xl bg-card border">
-                    <UserCheck className="w-4 h-4 text-success-600 mt-0.5 flex-shrink-0" />
-                    <div>
-                      <p className="font-bold text-foreground">Existentes conservados al 100%</p>
-                      <p className="mt-0.5">
-                        Solo se actualizan fecha de ingreso, cargo o datos cambiados.{" "}
-                        <strong>Nunca</strong> se tocan evaluaciones realizadas ni los que ya venían bien.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-2.5 p-3 rounded-xl bg-card border">
-                    <UserMinus className="w-4 h-4 text-slate-500 mt-0.5 flex-shrink-0" />
-                    <div>
-                      <p className="font-bold text-foreground">Retirados opcionales y cuentas protegidas</p>
-                      <p className="mt-0.5">
-                        Antes de aplicar verás quiénes salieron del Excel (opcional inactivar). Los usuarios del sistema (Admin, RRHH, Gerencia, Líderes) siempre están protegidos.
-                      </p>
-                    </div>
-                  </div>
+              {/* Instrucciones */}
+              <div className="flex items-start gap-3 p-4 rounded-xl border border-brand-200 bg-brand-50 dark:bg-brand-950/20">
+                <Info className="w-5 h-5 text-brand-500 mt-0.5 flex-shrink-0" />
+                <div className="text-sm space-y-1">
+                  <p className="font-semibold text-brand-700 dark:text-brand-400">Instrucciones</p>
+                  <ul className="text-brand-600/80 dark:text-brand-400/80 space-y-0.5 text-xs list-disc list-inside">
+                    <li>Sube el archivo de contratos en formato Excel (.xlsx o .csv) y revisa la vista previa antes de aplicar</li>
+                    <li>Los colaboradores nuevos con menos de 6 meses se cargan y llegan directamente a Notificaciones para activarlos cuando cumplan el tiempo</li>
+                    <li>Los nuevos que ya superan los 6 meses quedan activos y pasan a Notificaciones para asignarles líder</li>
+                    <li>Los colaboradores que ya están registrados solo actualizan sus datos sin afectar evaluaciones anteriores; los que ya no salen en el archivo se pueden inactivar de forma opcional</li>
+                  </ul>
                 </div>
               </div>
 
@@ -1463,8 +1414,8 @@ export default function ImportarPage() {
                   <ul className="text-brand-600/80 dark:text-brand-400/80 space-y-0.5 text-xs list-disc list-inside">
                     <li>Descarga la plantilla oficial y llénala con los datos de los colaboradores</li>
                     <li>No modifiques los nombres de las columnas</li>
-                    <li>La fecha de ingreso debe estar en formato YYYY-MM-DD (regla de 6 meses activa automáticamente)</li>
-                    <li>Si necesitas comparar cambios mensuales contra nómina, usa la pestaña «Sincronizar Nómina / Contratos (Excel)»</li>
+                    <li>La fecha de ingreso debe estar en formato YYYY-MM-DD</li>
+                    <li>Para actualizar fechas o novedades desde el Excel de nómina, usa la pestaña «Actualizar Nómina / Contratos (Excel)»</li>
                   </ul>
                 </div>
               </div>
