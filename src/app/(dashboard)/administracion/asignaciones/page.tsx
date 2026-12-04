@@ -7,7 +7,7 @@ import {
   CheckCircle2, Clock, AlertCircle, ChevronDown, ChevronUp, ChevronLeft, ChevronRight,
   FileSpreadsheet, Trash2, ArrowRight, RefreshCw, Copy, Check,
   ExternalLink, UserX, Building2, Briefcase, Award, Shield,
-  MoreVertical, Edit3, X, HelpCircle, FileText
+  MoreVertical, Edit3, X, HelpCircle, FileText, Mail, Link2
 } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -25,6 +25,7 @@ import {
   getAvailableLeaders,
   getCollaboratorsWithAssignmentStatus
 } from "@/app/actions/assignments";
+import { sendSignatureInvitesForLeader } from "@/app/actions/signature-invites";
 import type { EvaluationAssignment, AssignmentLeaderSummary, AssignmentStatus } from "@/types";
 import { LoadingProgress } from "@/components/ui/loading-progress";
 
@@ -88,6 +89,35 @@ export default function AsignacionesPage() {
   const [excelFile, setExcelFile] = useState<File | null>(null);
   const [excelPreview, setExcelPreview] = useState<any[]>([]);
   const [importing, setImporting] = useState(false);
+  const [sendingLeaderSigId, setSendingLeaderSigId] = useState<string | null>(null);
+
+  const handleSendLeaderSignatureEmails = async (leaderId: string, leaderName: string) => {
+    setSendingLeaderSigId(leaderId);
+    try {
+      const res = await sendSignatureInvitesForLeader(leaderId, selectedYear);
+      if (res.error) {
+        toast.error(res.error);
+      } else if (res.sent > 0) {
+        const extra: string[] = [];
+        if (res.skippedAlreadySigned > 0) extra.push(`${res.skippedAlreadySigned} ya firmados`);
+        if (res.skippedNoEmail > 0) extra.push(`${res.skippedNoEmail} sin correo`);
+        toast.success(
+          `Se enviaron ${res.sent} correo(s) de firma a los pendientes de ${leaderName}` +
+            (extra.length > 0 ? ` (${extra.join(", ")})` : "")
+        );
+      } else if (res.skippedAlreadySigned > 0) {
+        toast.info(`Todos los pendientes de ${leaderName} ya tienen su firma registrada.`);
+      } else if (res.skippedNoEmail > 0) {
+        toast.warning(`Los pendientes de ${leaderName} no tienen correo electrónico válido registrado.`);
+      } else {
+        toast.info(`No hay colaboradores pendientes sin firma para ${leaderName}.`);
+      }
+    } catch {
+      toast.error("Error inesperado al enviar los correos de firma.");
+    } finally {
+      setSendingLeaderSigId(null);
+    }
+  };
   const [importProgress, setImportProgress] = useState(0);
   const [importStepText, setImportStepText] = useState("");
   const [importResult, setImportResult] = useState<any | null>(null);
@@ -1410,6 +1440,27 @@ NOTIFY pgrst, 'reload schema';`;
                             transition={{ duration: 0.2 }}
                             className="border-t bg-muted/10 overflow-hidden"
                           >
+                            {remainingCount > 0 && (
+                              <div className="px-4 py-2.5 bg-muted/20 border-b flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] text-muted-foreground">
+                                  Pendientes por evaluar en este equipo: <strong className="text-foreground">{remainingCount}</strong>
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={sendingLeaderSigId === leader.leaderId}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleSendLeaderSignatureEmails(leader.leaderId, leader.leaderName);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0084D5] hover:bg-[#006db3] text-white text-[11px] font-bold transition-colors disabled:opacity-50 cursor-pointer shadow-xs"
+                                >
+                                  <Mail className="w-3.5 h-3.5" />
+                                  {sendingLeaderSigId === leader.leaderId
+                                    ? "Enviando correos..."
+                                    : "Enviar correo de firma a pendientes"}
+                                </button>
+                              </div>
+                            )}
                             <div className="overflow-x-auto">
                               <table className="w-full text-xs text-left table-fixed min-w-[780px]">
                                 <thead className="bg-muted/40 text-muted-foreground font-semibold border-b">

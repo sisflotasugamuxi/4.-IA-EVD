@@ -2,8 +2,14 @@
 
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
-import { createAdminClient, getCurrentLeaderScope, getConfirmed6mCollaboratorIds } from "@/lib/supabase/server";
+import {
+  createAdminClient,
+  getCurrentLeaderScope,
+  getConfirmed6mCollaboratorIds,
+  getSignatureRequestedCollaboratorIds,
+} from "@/lib/supabase/server";
 import { evaluateCollaboratorEligibility } from "@/lib/tenure";
+import { evaluateCollaboratorSignatureRequirement } from "@/lib/signature-rules";
 import { revalidatePath, unstable_noStore as noStore } from "next/cache";
 import { Resend } from "resend";
 import { logAudit } from "./audit";
@@ -420,14 +426,17 @@ export async function saveEvaluation(payload: any) {
   if (!profile?.company_id) throw new Error("Compañía no encontrada");
 
   // Obtener datos del evaluado
-  const [{ data: evaluatee }, confirmed6mIds] = await Promise.all([
+  const [{ data: evaluatee }, confirmed6mIds, sigRequestedIds] = await Promise.all([
     adminClient
       .from("collaborators")
-      .select("id, full_name, document_type, document_number, email, status, hire_date")
+      .select("id, full_name, document_type, document_number, email, status, hire_date, photo_url, created_at")
       .eq("id", payload.evaluatee_id)
       .single(),
     getConfirmed6mCollaboratorIds(adminClient),
+    getSignatureRequestedCollaboratorIds(adminClient),
   ]);
+
+  let preRegisteredSignature: string | null = null;
 
   if (evaluatee) {
     const elig = evaluateCollaboratorEligibility({
@@ -439,6 +448,22 @@ export async function saveEvaluation(payload: any) {
       return {
         error: `No se puede evaluar a ${evaluatee.full_name || "este colaborador"}: ${elig.reason}`,
       };
+    }
+
+    const sigCheck = evaluateCollaboratorSignatureRequirement({
+      photo_url: evaluatee.photo_url,
+      created_at: evaluatee.created_at,
+      hasSignatureRequest: sigRequestedIds.has(evaluatee.id),
+    });
+
+    if (sigCheck.blockedBySignature) {
+      return {
+        error: `No se puede evaluar a ${evaluatee.full_name || "este colaborador"}: ${sigCheck.reason}`,
+      };
+    }
+
+    if (sigCheck.hasSignature && evaluatee.photo_url) {
+      preRegisteredSignature = evaluatee.photo_url;
     }
   }
 
@@ -470,9 +495,10 @@ export async function saveEvaluation(payload: any) {
     }
   }
 
-  // Determinar modo: 'finalizar' (default) o 'pendiente_firma'
-  const mode = payload.mode || 'finalizar';
-  const isPendienteFirma = mode === 'pendiente_firma';
+  // Determinar modo: si el colaborador ya tiene firma pre-registrada, se usa automáticamente y finaliza de inmediato
+  const effectiveSignature = preRegisteredSignature || payload.signature || null;
+  const mode = preRegisteredSignature ? "finalizar" : (payload.mode || "finalizar");
+  const isPendienteFirma = mode === "pendiente_firma" && !preRegisteredSignature;
 
   const { data: evalData, error: evalError } = await supabase
     .from("evaluations")
@@ -490,10 +516,10 @@ export async function saveEvaluation(payload: any) {
       training_needs: payload.training_needs,
       finalized_at: isPendienteFirma ? null : new Date().toISOString(),
       finalized_by: isPendienteFirma ? null : userData.user.id,
-      draft_data: isPendienteFirma ? null : (payload.signature ? { collaborator_signature: payload.signature } : null),
-      evaluatee_signed_at: isPendienteFirma ? null : (payload.signature ? new Date().toISOString() : null),
+      draft_data: isPendienteFirma ? null : (effectiveSignature ? { collaborator_signature: effectiveSignature } : null),
+      evaluatee_signed_at: isPendienteFirma ? null : (effectiveSignature ? new Date().toISOString() : null),
       evaluator_signed_at: new Date().toISOString(),
-      evaluatee_accepted: isPendienteFirma ? false : (payload.signature ? true : false),
+      evaluatee_accepted: isPendienteFirma ? false : (effectiveSignature ? true : false),
     })
     .select()
     .single();
@@ -597,8 +623,16 @@ export async function completeCollaboratorSignature(evaluationId: string, signat
 
   if (updateError) return { error: updateError.message };
 
+  try {
+    await adminClient
+      .from("evaluation_assignments")
+      .update({ status: "finalizada", updated_at: new Date().toISOString() })
+      .eq("evaluation_id", evaluationId);
+  } catch {}
+
   revalidatePath("/evaluaciones");
   revalidatePath("/evaluaciones/firmas-pendientes");
+  revalidatePath("/administracion/asignaciones");
   revalidatePath("/dashboard");
 
   // Registrar en auditoría

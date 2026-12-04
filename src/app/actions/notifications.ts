@@ -166,7 +166,7 @@ export async function syncAndGetTenureNotifications(): Promise<{
         ])
         .order("created_at", { ascending: false }),
       fetchAllIds(adminClient, "evaluations", "evaluatee_id"),
-      fetchAllIds(adminClient, "evaluation_assignments", "collaborator_id, year", (q) => q.eq("year", currentYear)),
+      fetchAllIds(adminClient, "evaluation_assignments", "collaborator_id, evaluation_year", (q) => q.eq("evaluation_year", currentYear)),
       adminClient
         .from("profiles")
         .select("id, company_id, roles!inner(name)")

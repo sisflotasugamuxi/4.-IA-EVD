@@ -6,6 +6,7 @@ import { revalidatePath, unstable_noStore as noStore } from "next/cache";
 import { createAdminClient } from "@/lib/supabase/server";
 import { calculateTenureInfo } from "@/lib/tenure";
 import { logAudit } from "./audit";
+import { sendSignatureInvitesBatch } from "./signature-invites";
 
 export interface PayrollSyncInputRow {
   document_number: string;
@@ -345,6 +346,7 @@ export async function executePayrollExcelSync(params: {
   includeNewGt6m: boolean;
   updateExisting: boolean;
   inactivateMissingIds: string[];
+  sendSignatureEmails?: boolean;
 }): Promise<{
   success: boolean;
   createdUnder6m: number;
@@ -352,6 +354,9 @@ export async function executePayrollExcelSync(params: {
   updatedExisting: number;
   inactivatedMissing: number;
   cleanedPendingAssignments: number;
+  signatureEmailsSent: number;
+  signatureEmailsSkippedNoEmail: number;
+  signatureEmailsFailed: number;
   error?: string;
 }> {
   try {
@@ -364,6 +369,9 @@ export async function executePayrollExcelSync(params: {
         updatedExisting: 0,
         inactivatedMissing: 0,
         cleanedPendingAssignments: 0,
+        signatureEmailsSent: 0,
+        signatureEmailsSkippedNoEmail: 0,
+        signatureEmailsFailed: 0,
         error: auth.error,
       };
     }
@@ -524,6 +532,7 @@ export async function executePayrollExcelSync(params: {
     let inactivatedMissing = 0;
 
     // 1. Insertar nuevos <= 6 meses en lotes
+    const insertedUnder6Ids: string[] = [];
     if (newUnder6Payloads.length > 0) {
       for (let i = 0; i < newUnder6Payloads.length; i += 100) {
         const chunk = newUnder6Payloads.slice(i, i + 100);
@@ -532,6 +541,7 @@ export async function executePayrollExcelSync(params: {
           .upsert(chunk, { onConflict: "company_id,document_number" })
           .select("id");
         if (error) throw new Error(`Error creando nuevos <= 6m: ${error.message}`);
+        if (data) insertedUnder6Ids.push(...data.map((d: any) => d.id));
         createdUnder6m += data?.length || chunk.length;
       }
     }
@@ -626,11 +636,36 @@ export async function executePayrollExcelSync(params: {
       }
     }
 
+    // 5. Enviar correos de registro de firma en lotes masivos (Resend Batch) a TODOS los nuevos creados
+    let signatureEmailsSent = 0;
+    let signatureEmailsSkippedNoEmail = 0;
+    let signatureEmailsFailed = 0;
+    const allNewCollabIds = [
+      ...insertedUnder6Ids,
+      ...insertedGt6Collabs.map((c: any) => c.id).filter(Boolean),
+    ];
+
+    if (params.sendSignatureEmails !== false && allNewCollabIds.length > 0) {
+      try {
+        const batchRes = await sendSignatureInvitesBatch(allNewCollabIds, {
+          skipAuth: true,
+          actorId: auth.userId,
+          actorName: actorName || "Admin/RRHH",
+          companyId,
+        });
+        signatureEmailsSent = batchRes.sent;
+        signatureEmailsSkippedNoEmail = batchRes.skippedNoEmail;
+        signatureEmailsFailed = batchRes.failed;
+      } catch (mailErr) {
+        console.warn("Warning sending batch signature invites in executePayrollExcelSync:", mailErr);
+      }
+    }
+
     await logAudit(
       "crear",
       "collaborators",
       undefined,
-      `[sincronizacion_nomina_excel] Ejecutada por ${actorName || "Admin/RRHH"}: +${createdUnder6m} nuevos (≤6m en seguimiento), +${createdEligibleGt6} nuevos (>6m listos para asignar líder), ${updatedExisting} actualizados, ${inactivatedMissing} inactivados, ${cleanedPendingAssignments} asignaciones pendientes limpiadas.`
+      `[sincronizacion_nomina_excel] Ejecutada por ${actorName || "Admin/RRHH"}: +${createdUnder6m} nuevos (≤6m en seguimiento), +${createdEligibleGt6} nuevos (>6m listos para asignar líder), ${updatedExisting} actualizados, ${inactivatedMissing} inactivados, ${cleanedPendingAssignments} asignaciones pendientes limpiadas, ${signatureEmailsSent} correos de firma enviados.`
     );
 
     revalidatePath("/colaboradores");
@@ -648,6 +683,9 @@ export async function executePayrollExcelSync(params: {
       updatedExisting,
       inactivatedMissing,
       cleanedPendingAssignments,
+      signatureEmailsSent,
+      signatureEmailsSkippedNoEmail,
+      signatureEmailsFailed,
     };
   } catch (err: any) {
     console.error("Error in executePayrollExcelSync:", err);
@@ -658,6 +696,9 @@ export async function executePayrollExcelSync(params: {
       updatedExisting: 0,
       inactivatedMissing: 0,
       cleanedPendingAssignments: 0,
+      signatureEmailsSent: 0,
+      signatureEmailsSkippedNoEmail: 0,
+      signatureEmailsFailed: 0,
       error: err?.message || "Error al ejecutar la sincronización de nómina",
     };
   }

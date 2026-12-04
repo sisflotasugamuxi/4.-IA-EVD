@@ -139,6 +139,35 @@ export async function getConfirmed6mCollaboratorIds(adminClient?: any): Promise<
   return confirmed;
 }
 
+/**
+ * Retorna el conjunto de collaborator_id a los que ya se les envió o generó
+ * solicitud de registro de firma digital (regla Opción A).
+ */
+export async function getSignatureRequestedCollaboratorIds(adminClient?: any): Promise<Set<string>> {
+  const requested = new Set<string>();
+  try {
+    const sb = adminClient || createAdminClient();
+    let from = 0;
+    const pageSize = 1000;
+    while (true) {
+      const { data, error } = await sb
+        .from("notifications")
+        .select("related_id")
+        .eq("related_type", "signature_request_sent")
+        .range(from, from + pageSize - 1);
+      if (error || !data) break;
+      data.forEach((row: any) => {
+        if (row.related_id) requested.add(row.related_id);
+      });
+      if (data.length < pageSize) break;
+      from += pageSize;
+    }
+  } catch (err) {
+    console.warn("getSignatureRequestedCollaboratorIds warning:", err);
+  }
+  return requested;
+}
+
 export interface LeaderScope {
   isLeader: boolean;
   userId: string | null;

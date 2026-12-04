@@ -22,6 +22,7 @@ import { PdfPreviewModal } from "@/components/ui/pdf-preview-modal";
 import { SignatureInput } from "@/components/ui/signature-input";
 import { LoadingProgress, useLoadingProgress } from "@/components/ui/loading-progress";
 import { evaluateCollaboratorEligibility } from "@/lib/tenure";
+import { evaluateCollaboratorSignatureRequirement } from "@/lib/signature-rules";
 
 // ---- Types ----
 interface Question {
@@ -188,9 +189,17 @@ function NuevaEvaluacionContent() {
               hire_date: pre.hire_date,
               isConfirmed6m: !!pre.tenure_confirmed_6m,
             });
+            const sigCheck = evaluateCollaboratorSignatureRequirement({
+              photo_url: pre.photo_url,
+              created_at: pre.created_at,
+              hasSignatureRequest: !!pre.has_signature_request,
+            });
             if (!elig.eligible) {
               setSelectedCollaboratorId(null);
               toast.error(`No se puede evaluar a ${pre.full_name}: ${elig.reason}`);
+            } else if (sigCheck.blockedBySignature) {
+              setSelectedCollaboratorId(null);
+              toast.error(`No se puede evaluar a ${pre.full_name}: ${sigCheck.reason}`);
             }
           }
         }
@@ -347,12 +356,29 @@ function NuevaEvaluacionContent() {
       return;
     }
     
-    if (!selectedCollaboratorId) {
+    if (!selectedCollaboratorId || !selectedCollaborator) {
       toast.error("Selecciona el colaborador a evaluar.");
       return;
     }
 
-    // Show choice modal: signature now or save for later
+    const sigCheck = evaluateCollaboratorSignatureRequirement({
+      photo_url: (selectedCollaborator as any).photo_url,
+      created_at: (selectedCollaborator as any).created_at,
+      hasSignatureRequest: !!(selectedCollaborator as any).has_signature_request,
+    });
+
+    if (sigCheck.blockedBySignature) {
+      toast.error(sigCheck.reason || "El colaborador debe registrar su firma antes de poder evaluarlo.");
+      return;
+    }
+
+    // Si el colaborador ya registró su firma digital previamente, se aplica automáticamente sin volver a pedir firma
+    if (sigCheck.hasSignature && (selectedCollaborator as any).photo_url) {
+      await handleFinalizeConfirm((selectedCollaborator as any).photo_url);
+      return;
+    }
+
+    // Show choice modal: signature now or save for later (para colaboradores sin solicitud previa)
     setShowChoiceModal(true);
   };
 
@@ -1071,21 +1097,38 @@ function NuevaEvaluacionContent() {
                       hire_date: collab.hire_date,
                       isConfirmed6m: !!collab.tenure_confirmed_6m,
                     });
-                    const isBlocked = !elig.eligible;
+                    const sigCheck = evaluateCollaboratorSignatureRequirement({
+                      photo_url: collab.photo_url,
+                      created_at: collab.created_at,
+                      hasSignatureRequest: !!collab.has_signature_request,
+                    });
+                    const isBlockedByTenure = !elig.eligible;
+                    const isBlockedBySig = !isBlockedByTenure && sigCheck.blockedBySignature;
+                    const isBlocked = isBlockedByTenure || isBlockedBySig;
                     return (
                       <button
                         key={collab.id}
                         type="button"
                         onClick={() => {
-                          if (isBlocked) {
+                          if (isBlockedByTenure) {
                             toast.error(`No habilitado para evaluación: ${elig.reason}`);
+                            return;
+                          }
+                          if (isBlockedBySig) {
+                            toast.error(`No se puede evaluar a ${collab.full_name}: ${sigCheck.reason}`);
                             return;
                           }
                           setSelectedCollaboratorId(collab.id);
                           setSearchTerm("");
                           setShowDropdown(false);
                         }}
-                        title={isBlocked ? elig.reason || "Requiere mínimo 6 meses activos" : undefined}
+                        title={
+                          isBlockedByTenure
+                            ? elig.reason || "Requiere mínimo 6 meses activos"
+                            : isBlockedBySig
+                              ? sigCheck.reason
+                              : undefined
+                        }
                         className={cn(
                           "w-full text-left px-3 py-2 sm:px-4 sm:py-2.5 transition-colors border-b border-border/50 last:border-b-0 text-xs sm:text-sm flex items-center justify-between gap-2",
                           isBlocked
@@ -1097,7 +1140,7 @@ function NuevaEvaluacionContent() {
                           <p className="font-medium truncate">{collab.full_name}</p>
                           <p className="text-xs text-muted-foreground/85 truncate">{collab.document_number}</p>
                         </div>
-                        {isBlocked && (
+                        {isBlockedByTenure ? (
                           <span className="flex-shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
                             {elig.state === "pendiente_confirmacion"
                               ? "Pend. confirmar 6m"
@@ -1107,7 +1150,15 @@ function NuevaEvaluacionContent() {
                                   ? "Inactivo"
                                   : "Sin fecha ingreso"}
                           </span>
-                        )}
+                        ) : isBlockedBySig ? (
+                          <span className="flex-shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-danger-100 text-danger-700 dark:bg-danger-950/40 dark:text-danger-300 border border-danger-200 dark:border-danger-800 whitespace-nowrap">
+                            Sin firma registrada
+                          </span>
+                        ) : sigCheck.hasSignature ? (
+                          <span className="flex-shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-success-100 text-success-700 dark:bg-success-950/40 dark:text-success-300 border border-success-200 dark:border-success-800 whitespace-nowrap">
+                            Firma registrada ✓
+                          </span>
+                        ) : null}
                       </button>
                     );
                   })}
@@ -1575,6 +1626,15 @@ function NuevaEvaluacionContent() {
                     <span className="text-muted-foreground">Documento:</span>
                     <span className="font-semibold text-foreground">{selectedCollaborator.document_number || "—"}</span>
                   </div>
+                  {(selectedCollaborator as any).has_registered_signature && (
+                    <div className="flex justify-between items-center pt-1">
+                      <span className="text-muted-foreground">Firma:</span>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-success-100 dark:bg-success-950/40 text-success-700 dark:text-success-400">
+                        <CheckCircle2 className="w-3 h-3" />
+                        Registrada (auto)
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

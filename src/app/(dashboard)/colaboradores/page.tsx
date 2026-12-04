@@ -4,9 +4,9 @@ import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Users, Plus, Search, Filter, Download, Upload,
-  ChevronLeft, ChevronRight, Eye, Edit, MoreHorizontal,
+  ChevronLeft, ChevronRight, Eye, Edit,
   UserCheck, UserX, ArrowUpDown, Building2, ChevronUp, ChevronDown,
-  CheckCircle2, Clock, ShieldCheck
+  CheckCircle2, Clock, ShieldCheck, Mail, Link2, PenTool
 } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -14,6 +14,7 @@ import { cn, getStatusLabel, getInitials, formatDate, getContractTypeLabel } fro
 import type { Collaborator } from "@/types";
 
 import { getCollaborators } from "@/app/actions/collaborators";
+import { sendSignatureInvitesBatch, getCollaboratorSignatureLink } from "@/app/actions/signature-invites";
 import { LoadingProgress, useLoadingProgress } from "@/components/ui/loading-progress";
 import { evaluateCollaboratorEligibility } from "@/lib/tenure";
 
@@ -54,6 +55,53 @@ export default function ColaboradoresPage() {
   const [isLoading, setIsLoading] = useState(true);
   const { isLoading: showLoading, progress: loadProgress } = useLoadingProgress(isLoading);
   const [availableAreas, setAvailableAreas] = useState<string[]>([]);
+  const [sendingSigId, setSendingSigId] = useState<string | null>(null);
+
+  const handleSendSignatureEmail = async (collab: any) => {
+    setSendingSigId(collab.id);
+    try {
+      const res = await sendSignatureInvitesBatch([collab.id]);
+      if (res.error) {
+        toast.error(res.error);
+      } else if (res.sent > 0) {
+        toast.success(`Correo de firma enviado a ${collab.email}`);
+        setCollaborators((prev) =>
+          prev.map((c) => (c.id === collab.id ? { ...c, has_signature_request: true, signature_blocked: true } : c))
+        );
+      } else if (res.skippedAlreadySigned > 0) {
+        toast.info(`${collab.full_name} ya tiene su firma registrada.`);
+      } else if (res.skippedNoEmail > 0) {
+        toast.error(`${collab.full_name} no tiene un correo válido registrado. Puedes usar el botón de copiar enlace para enviárselo por WhatsApp.`);
+      } else {
+        toast.error(res.failedDetails?.[0] || "No se pudo enviar el correo.");
+      }
+    } catch {
+      toast.error("Error inesperado al enviar el correo de firma.");
+    } finally {
+      setSendingSigId(null);
+    }
+  };
+
+  const handleCopySignatureLink = async (collab: any) => {
+    try {
+      const res = await getCollaboratorSignatureLink(collab.id);
+      if (res.error || !res.url) {
+        toast.error(res.error || "No se pudo generar el enlace.");
+        return;
+      }
+      await navigator.clipboard.writeText(res.url);
+      if (res.alreadySigned) {
+        toast.info(`${collab.full_name} ya registró su firma (enlace copiado de todas formas).`);
+      } else {
+        toast.success(`Enlace de firma de ${collab.full_name} copiado al portapapeles.`);
+        setCollaborators((prev) =>
+          prev.map((c) => (c.id === collab.id ? { ...c, has_signature_request: true, signature_blocked: true } : c))
+        );
+      }
+    } catch {
+      toast.error("No se pudo copiar el enlace al portapapeles.");
+    }
+  };
 
   React.useEffect(() => {
     async function fetchCollabs() {
@@ -522,7 +570,25 @@ export default function ColaboradoresPage() {
                           {getInitials(collab.full_name || "")}
                         </div>
                         <div>
-                          <p className="font-semibold text-sm">{collab.full_name}</p>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="font-semibold text-sm">{collab.full_name}</p>
+                            {collab.has_registered_signature ? (
+                              <span
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-success-100 dark:bg-success-950/40 text-success-700 dark:text-success-400"
+                                title="Firma digital registrada"
+                              >
+                                <PenTool className="w-2.5 h-2.5" />
+                                Firma ✓
+                              </span>
+                            ) : collab.signature_blocked ? (
+                              <span
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-danger-100 dark:bg-danger-950/40 text-danger-700 dark:text-danger-400"
+                                title="Pendiente de registrar firma digital para poder ser evaluado"
+                              >
+                                Sin firma
+                              </span>
+                            ) : null}
+                          </div>
                           <p className="text-xs text-muted-foreground">{collab.document_number}</p>
                         </div>
                       </div>
@@ -606,13 +672,31 @@ export default function ColaboradoresPage() {
                           </button>
                         </Link>
                         <Link href={`/colaboradores/${collab.id}/editar`}>
-                          <button className="p-1.5 rounded-lg hover:bg-accent transition-colors text-muted-foreground hover:text-foreground" title="Editar">
+                          <button className="p-1.5 rounded-lg hover:bg-accent transition-colors text-muted-foreground hover:text-foreground cursor-pointer" title="Editar">
                             <Edit className="w-4 h-4" />
                           </button>
                         </Link>
-                        <button className="p-1.5 rounded-lg hover:bg-accent transition-colors text-muted-foreground hover:text-foreground" title="Más opciones">
-                          <MoreHorizontal className="w-4 h-4" />
-                        </button>
+                        {collab.status === "activo" && !collab.has_registered_signature && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={sendingSigId === collab.id}
+                              onClick={() => handleSendSignatureEmail(collab)}
+                              className="p-1.5 rounded-lg hover:bg-[#0084D5]/10 text-[#0084D5] transition-colors disabled:opacity-40 cursor-pointer"
+                              title="Enviar correo con enlace de firma digital"
+                            >
+                              <Mail className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopySignatureLink(collab)}
+                              className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                              title="Copiar enlace personal de firma (WhatsApp)"
+                            >
+                              <Link2 className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </motion.tr>

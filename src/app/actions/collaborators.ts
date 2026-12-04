@@ -4,8 +4,18 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { logAudit } from "./audit";
-import { createAdminClient, getCurrentLeaderScope, getConfirmed6mCollaboratorIds } from "@/lib/supabase/server";
+import {
+  createAdminClient,
+  getCurrentLeaderScope,
+  getConfirmed6mCollaboratorIds,
+  getSignatureRequestedCollaboratorIds,
+} from "@/lib/supabase/server";
 import { evaluateCollaboratorEligibility } from "@/lib/tenure";
+import {
+  hasRegisteredSignature,
+  evaluateCollaboratorSignatureRequirement,
+} from "@/lib/signature-rules";
+import { sendSignatureInvitesBatch } from "./signature-invites";
 
 function getSupabaseAdmin() {
   return createAdminClient();
@@ -138,6 +148,28 @@ export async function createCollaborator(collaboratorData: any) {
     }
   }
 
+  // Enviar automáticamente el correo con el enlace personal para registrar la firma digital
+  let signatureEmailSent = false;
+  let signatureEmailNote = "";
+  if (data?.id && dataToInsert.status === "activo") {
+    try {
+      const inviteRes = await sendSignatureInvitesBatch([data.id], {
+        skipAuth: true,
+        actorId: userData.user.id,
+        companyId: profile.company_id,
+      });
+      signatureEmailSent = inviteRes.sent > 0;
+      if (inviteRes.skippedNoEmail > 0) {
+        signatureEmailNote = "Sin correo válido registrado";
+      } else if (inviteRes.failed > 0) {
+        signatureEmailNote = inviteRes.failedDetails[0] || "Error al enviar correo";
+      }
+    } catch (mailErr: any) {
+      console.warn("Warning sending signature invite on createCollaborator:", mailErr);
+      signatureEmailNote = mailErr?.message || "Error al enviar correo";
+    }
+  }
+
   revalidatePath("/colaboradores");
   revalidatePath("/administracion/asignaciones");
   revalidatePath("/dashboard");
@@ -150,11 +182,11 @@ export async function createCollaborator(collaboratorData: any) {
       "crear",
       "collaborators",
       data.id,
-      `Colaborador creado: ${dataToInsert.first_name} ${dataToInsert.last_name} (${dataToInsert.document_number})${isCreatorLeader ? " y asignado automáticamente al líder creador" : ""}`
+      `Colaborador creado: ${dataToInsert.first_name} ${dataToInsert.last_name} (${dataToInsert.document_number})${isCreatorLeader ? " y asignado automáticamente al líder creador" : ""}${signatureEmailSent ? " · Correo de firma enviado" : ""}`
     );
   } catch (_) { /* no bloquear */ }
 
-  return { success: true, data };
+  return { success: true, data, signatureEmailSent, signatureEmailNote };
 }
 
 export async function getCollaborators() {
@@ -162,7 +194,7 @@ export async function getCollaborators() {
     const adminClient = getSupabaseAdmin();
     const currentYear = new Date().getFullYear();
 
-    const [collabsRes, evalsRes, scope, confirmed6mIds] = await Promise.all([
+    const [collabsRes, evalsRes, scope, confirmed6mIds, sigRequestedIds] = await Promise.all([
       adminClient
         .from("collaborators")
         .select(`
@@ -176,6 +208,7 @@ export async function getCollaborators() {
         .select("id, evaluatee_id, evaluation_year, status, created_at"),
       getCurrentLeaderScope(),
       getConfirmed6mCollaboratorIds(adminClient),
+      getSignatureRequestedCollaboratorIds(adminClient),
     ]);
 
     if (collabsRes.error) {
@@ -204,11 +237,23 @@ export async function getCollaborators() {
       sourceCollabs = sourceCollabs.filter((collab: any) => scope.assignedCollaboratorIds.has(collab.id));
     }
 
-    const enhancedData = sourceCollabs.map((collab: any) => ({
-      ...collab,
-      has_evaluated_current_year: completedCurrentYearCollabs.has(collab.id),
-      tenure_confirmed_6m: confirmed6mIds.has(collab.id),
-    }));
+    const enhancedData = sourceCollabs.map((collab: any) => {
+      const hasSig = hasRegisteredSignature(collab.photo_url);
+      const hasReq = sigRequestedIds.has(collab.id);
+      const sigEval = evaluateCollaboratorSignatureRequirement({
+        photo_url: collab.photo_url,
+        created_at: collab.created_at,
+        hasSignatureRequest: hasReq,
+      });
+      return {
+        ...collab,
+        has_evaluated_current_year: completedCurrentYearCollabs.has(collab.id),
+        tenure_confirmed_6m: confirmed6mIds.has(collab.id),
+        has_registered_signature: hasSig,
+        has_signature_request: hasReq,
+        signature_blocked: sigEval.blockedBySignature,
+      };
+    });
 
     return { data: enhancedData, error: null };
   } catch (err: any) {
@@ -470,11 +515,35 @@ export async function importCollaborators(rows: any[]) {
     const { data: upsertedCollabs, error } = await adminClient
       .from("collaborators")
       .upsert(safeRecords, { onConflict: 'company_id,document_number' })
-      .select("id, status, hire_date");
+      .select("id, document_number, status, hire_date");
 
     if (error) {
       console.error("Error bulk upserting:", error);
       return { error: error.message };
+    }
+
+    // Enviar correos de registro de firma en lotes a los colaboradores NUEVOS creados en esta importación
+    let signatureEmailsSent = 0;
+    let signatureEmailsSkippedNoEmail = 0;
+    let signatureEmailsFailed = 0;
+    const newlyCreatedIds = (upsertedCollabs || [])
+      .filter((c: any) => !existingByDoc.has(String(c.document_number || "").trim()))
+      .map((c: any) => c.id)
+      .filter(Boolean);
+
+    if (newlyCreatedIds.length > 0) {
+      try {
+        const batchRes = await sendSignatureInvitesBatch(newlyCreatedIds, {
+          skipAuth: true,
+          actorId: userData.user.id,
+          companyId,
+        });
+        signatureEmailsSent = batchRes.sent;
+        signatureEmailsSkippedNoEmail = batchRes.skippedNoEmail;
+        signatureEmailsFailed = batchRes.failed;
+      } catch (mailErr) {
+        console.warn("Warning sending batch signature invites in importCollaborators:", mailErr);
+      }
     }
 
     // Si quien importa es un líder, asignar automáticamente SOLO los colaboradores elegibles (>= 6 meses activos)
@@ -545,8 +614,22 @@ export async function importCollaborators(rows: any[]) {
     } catch (syncError) {
       console.error("Error syncing bulk emails to auth/profiles:", syncError);
     }
+    revalidatePath("/colaboradores");
+    return {
+      success: true,
+      count: recordsToInsert.length,
+      signatureEmailsSent,
+      signatureEmailsSkippedNoEmail,
+      signatureEmailsFailed,
+    };
   }
 
   revalidatePath("/colaboradores");
-  return { success: true, count: recordsToInsert.length };
+  return {
+    success: true,
+    count: recordsToInsert.length,
+    signatureEmailsSent: 0,
+    signatureEmailsSkippedNoEmail: 0,
+    signatureEmailsFailed: 0,
+  };
 }

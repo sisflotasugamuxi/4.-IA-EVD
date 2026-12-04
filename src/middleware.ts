@@ -35,7 +35,7 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   // Rutas públicas
-  const publicRoutes = ["/login", "/auth/callback", "/auth/reset-password"];
+  const publicRoutes = ["/login", "/auth/callback", "/auth/reset-password", "/firmar"];
   const isPublicRoute = publicRoutes.some((r) => pathname.startsWith(r));
 
   // Si no está autenticado y va a ruta protegida → login

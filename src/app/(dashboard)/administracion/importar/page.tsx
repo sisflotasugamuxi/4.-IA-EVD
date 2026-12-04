@@ -415,6 +415,7 @@ export default function ImportarPage() {
   const [includeNewUnder6m, setIncludeNewUnder6m] = useState(true);
   const [includeNewGt6m, setIncludeNewGt6m] = useState(true);
   const [updateExisting, setUpdateExisting] = useState(true);
+  const [sendSignatureEmails, setSendSignatureEmails] = useState(true);
   const [selectedMissingIds, setSelectedMissingIds] = useState<Set<string>>(new Set());
 
   const [syncResult, setSyncResult] = useState<{
@@ -423,6 +424,9 @@ export default function ImportarPage() {
     updatedExisting: number;
     inactivatedMissing: number;
     cleanedPendingAssignments: number;
+    signatureEmailsSent: number;
+    signatureEmailsSkippedNoEmail: number;
+    signatureEmailsFailed: number;
   } | null>(null);
 
   const { progress: analyzeProgress } = useLoadingProgress(syncStep === "analyzing");
@@ -554,6 +558,7 @@ export default function ImportarPage() {
         includeNewGt6m,
         updateExisting,
         inactivateMissingIds: Array.from(selectedMissingIds),
+        sendSignatureEmails,
       });
 
       if (!res.success || res.error) {
@@ -568,6 +573,9 @@ export default function ImportarPage() {
         updatedExisting: res.updatedExisting,
         inactivatedMissing: res.inactivatedMissing,
         cleanedPendingAssignments: res.cleanedPendingAssignments,
+        signatureEmailsSent: res.signatureEmailsSent || 0,
+        signatureEmailsSkippedNoEmail: res.signatureEmailsSkippedNoEmail || 0,
+        signatureEmailsFailed: res.signatureEmailsFailed || 0,
       });
       setSyncStep("done");
       toast.success("Sincronización mensual de nómina completada exitosamente.");
@@ -1095,6 +1103,18 @@ export default function ImportarPage() {
                       </button>
                     )}
                   </div>
+
+                  <label className="flex items-center gap-2.5 p-2.5 rounded-xl border bg-muted/20 cursor-pointer hover:bg-muted/40 md:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={sendSignatureEmails}
+                      onChange={(e) => setSendSignatureEmails(e.target.checked)}
+                      className="rounded border-border accent-[#012169] w-4 h-4"
+                    />
+                    <span>
+                      Enviar correo automático de <strong>registro de firma digital</strong> en lotes a todos los colaboradores nuevos con correo válido
+                    </span>
+                  </label>
                 </div>
               </div>
 
@@ -1323,7 +1343,7 @@ export default function ImportarPage() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 max-w-3xl mx-auto">
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 max-w-4xl mx-auto">
                 <div className="p-4 rounded-xl border bg-muted/20">
                   <p className="text-2xl font-extrabold text-[#0084D5]">
                     +{syncResult.createdUnder6m}
@@ -1354,6 +1374,17 @@ export default function ImportarPage() {
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
                     Inactivados ({syncResult.cleanedPendingAssignments} asig. limpiadas)
+                  </p>
+                </div>
+                <div className="p-4 rounded-xl border bg-muted/20 col-span-2 lg:col-span-1">
+                  <p className="text-2xl font-extrabold text-[#0084D5]">
+                    {syncResult.signatureEmailsSent}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Correos de firma enviados
+                    {syncResult.signatureEmailsSkippedNoEmail > 0
+                      ? ` (${syncResult.signatureEmailsSkippedNoEmail} sin correo)`
+                      : ""}
                   </p>
                 </div>
               </div>

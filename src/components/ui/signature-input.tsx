@@ -43,8 +43,8 @@ export function SignatureInput({ value, onChange, placeholder = "Firme aquí", c
       canvas.height = rect.height * dpr;
       ctx.scale(dpr, dpr);
 
-      // Canvas styles
-      ctx.strokeStyle = document.documentElement.classList.contains("dark") ? "#f8fafc" : "#0f172a";
+      // Tinta oscura fija para garantizar visibilidad en PDFs sobre fondo blanco (incluso desde móviles en modo oscuro)
+      ctx.strokeStyle = "#0f172a";
       ctx.lineWidth = 2.5;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
@@ -270,7 +270,7 @@ export function SignatureInput({ value, onChange, placeholder = "Firme aquí", c
           <div className="p-4">
             {activeTab === "draw" ? (
               <div className="space-y-3">
-                <div className="relative border rounded-lg overflow-hidden bg-zinc-50 dark:bg-zinc-900/20">
+                <div className="relative border rounded-lg overflow-hidden bg-white">
                   <canvas
                     ref={canvasRef}
                     onMouseDown={startDrawing}

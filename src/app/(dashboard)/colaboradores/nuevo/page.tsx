@@ -451,7 +451,19 @@ export default function NuevoColaboradorPage() {
         return;
       }
 
-      toast.success("Colaborador creado exitosamente");
+      if (result.signatureEmailSent) {
+        toast.success("Colaborador creado y correo de firma digital enviado exitosamente.");
+      } else if (formData.email) {
+        toast.success("Colaborador creado exitosamente.", {
+          description: result.signatureEmailNote
+            ? `Aviso correo de firma: ${result.signatureEmailNote}`
+            : undefined,
+        });
+      } else {
+        toast.success("Colaborador creado exitosamente.", {
+          description: "No se registró correo: puedes copiar su enlace de firma desde el listado de colaboradores.",
+        });
+      }
     } catch (err: any) {
       toast.error("Error de servidor al crear el colaborador");
     } finally {
